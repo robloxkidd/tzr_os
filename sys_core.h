@@ -5,113 +5,119 @@
 
 extern int mouse_x, mouse_y;
 extern uint8_t mouse_btn, prev_mouse_btn;
-extern uint32_t desktop_bg;
-extern char user_name[24];
+extern char user_name[24], user_pass[24];
+extern int pass_len, is_locked, start_open;
 extern void poll_devices(void);
 extern void flip_buffer(void);
-extern void outw(uint16_t port, uint16_t val);
+extern int strcmp(const char* s1, const char* s2);
 
-// --- パスワード＆ロック画面管理 ---
-char user_pass[24] = "";
-int pass_len = 0;
-char login_in[24] = "";
-int login_len = 0;
-int is_locked = 0;
-int login_err = 0;
+char lock_in[24] = "";
+int lock_len = 0, lock_err = 0;
 
+static inline void outw_sys(uint16_t port, uint16_t val) {
+    asm volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+
+// ACPI電源オフ（QEMU / VirtualBox / Bochs対応）
 void sys_shutdown(void) {
-    // QEMU / Bochs / VirtualBox 用 ACPI シャットダウン信号
-    outw(0x604, 0x2000);
-    outw(0xB004, 0x2000);
-    outw(0x4004, 0x3400);
+    outw_sys(0x604, 0x2000);
+    outw_sys(0xB004, 0x2000);
+    outw_sys(0x4004, 0x3400);
+    draw_rect(0, 0, screen_w, screen_h, 0x050811);
+    draw_text(screen_w / 2 - 220, screen_h / 2 - 16, "IT IS NOW SAFE TO TURN OFF PC", 0x38BDF8, 2);
+    flip_buffer();
     while (1) asm volatile ("hlt");
 }
 
-void handle_login_key(char c) {
+void trigger_logout(void) {
+    is_locked = 1;
+    start_open = 0;
+    lock_len = 0;
+    lock_in[0] = '\0';
+    lock_err = 0;
+}
+
+void handle_lock_key(char c) {
     if (c == '\n') {
-        int ok = 1;
-        for (int i = 0; i < 24; i++) {
-            if (user_pass[i] != login_in[i]) ok = 0;
-            if (user_pass[i] == '\0' && login_in[i] == '\0') break;
-        }
-        if (ok) {
+        if (strcmp(lock_in, user_pass) == 0) {
             is_locked = 0;
-            login_err = 0;
-            login_len = 0;
-            login_in[0] = '\0';
+            lock_len = 0;
+            lock_in[0] = '\0';
+            lock_err = 0;
         } else {
-            login_err = 1;
-            login_len = 0;
-            login_in[0] = '\0';
+            lock_err = 1;
+            lock_len = 0;
+            lock_in[0] = '\0';
         }
-    } else if (c == '\b' && login_len > 0) {
-        login_in[--login_len] = '\0';
-    } else if (c >= 32 && login_len < 16) {
-        login_in[login_len++] = c;
-        login_in[login_len] = '\0';
+    } else if (c == '\b' && lock_len > 0) {
+        lock_in[--lock_len] = '\0';
+    } else if (c >= 32 && lock_len < 16) {
+        lock_in[lock_len++] = c;
+        lock_in[lock_len] = '\0';
+        lock_err = 0;
     }
 }
 
-void render_lock_screen(void) {
-    int cx = screen_w / 2;
-    int cy = screen_h / 2;
-
+// Windows風ロック画面の描画
+void render_lock_screen(int clk) {
+    int cx = screen_w / 2, cy = screen_h / 2;
     draw_rect(0, 0, screen_w, screen_h, 0x050811);
-    draw_rect(cx - 210, cy - 150, 420, 300, 0x0F172A);
-    draw_rect(cx - 210, cy - 150, 420, 3, 0x38BDF8);
 
-    // ユーザーアバター風アイコン
-    draw_rect(cx - 36, cy - 115, 72, 72, 0x0284C7);
-    draw_text(cx - 24, cy - 90, "PRO", 0xFFFFFF, 2);
+    // ユーザーアバター円風アイコン＆名前
+    draw_rect(cx - 44, cy - 150, 88, 88, 0x0284C7);
+    draw_text(cx - 24, cy - 118, "USR", 0xFFFFFF, 2);
+    draw_text(cx - 80, cy - 44, user_name, 0xFFFFFF, 2);
 
-    draw_text(cx - 120, cy - 25, user_name, 0xFFFFFF, 2);
-    draw_text(cx - 150, cy + 10, "ENTER PASSWORD:", 0x94A3B8, 2);
-
-    // パスワード入力ボックス（伏字 * 表示）
-    draw_rect(cx - 150, cy + 38, 300, 36, 0x020617);
-    draw_rect(cx - 150, cy + 72, 300, 2, 0x38BDF8);
+    // パスワード入力ボックス（伏せ字 * 表示）
+    draw_rect(cx - 160, cy, 320, 42, 0x0F172A);
+    draw_rect(cx - 160, cy + 40, 320, 2, 0x38BDF8);
     char stars[24];
-    for (int i = 0; i < login_len; i++) stars[i] = '*';
-    stars[login_len] = '\0';
-    draw_text(cx - 140, cy + 48, stars, 0xF8FAFC, 2);
+    for (int i = 0; i < lock_len; i++) stars[i] = '*';
+    stars[lock_len] = '\0';
+    draw_text(cx - 148, cy + 13, stars, 0xF8FAFC, 2);
+    draw_rect(cx - 148 + lock_len * 16, cy + 11, 2, 20, 0x38BDF8);
 
-    if (login_err) {
-        draw_text(cx - 140, cy + 84, "INVALID PASSWORD!", 0xEF4444, 2);
+    // サインインボタン
+    draw_rect(cx - 90, cy + 60, 180, 38, 0x0284C7);
+    draw_text(cx - 56, cy + 71, "SIGN IN", 0xFFFFFF, 2);
+    if (clk && in_rect(mouse_x, mouse_y, cx - 90, cy + 60, 180, 38)) {
+        handle_lock_key('\n');
     }
 
-    int clk = (mouse_btn & 1) && !(prev_mouse_btn & 1);
-    draw_rect(cx - 80, cy + 110, 160, 32, 0x059669);
-    draw_text(cx - 56, cy + 118, "SIGN IN", 0xFFFFFF, 2);
-    if (clk && in_rect(mouse_x, mouse_y, cx - 80, cy + 110, 160, 32)) {
-        handle_login_key('\n');
+    if (lock_err) {
+        draw_text(cx - 136, cy + 114, "INCORRECT PASSWORD!", 0xF87171, 2);
     }
+
+    // 右下に電源オフボタン
+    int sx = screen_w - 160, sy = screen_h - 54;
+    draw_rect(sx, sy, 140, 36, 0x7F1D1D);
+    draw_text(sx + 14, sy + 10, "SHUTDOWN", 0xFFFFFF, 2);
+    if (clk && in_rect(mouse_x, mouse_y, sx, sy, 140, 36)) sys_shutdown();
 }
 
-// --- タスクマネージャー（CPU波形＆メモリ監視） ---
-int cpu_hist[40];
-int cpu_tick = 0;
+// 8つ目のアプリ：タスクマネージャー
+void draw_taskmgr(int wx, int wy, int clk, int* win_opens, int* active_w) {
+    draw_text(wx + 16, wy + 40, "ACTIVE PROCESSES (TZR V3.0 PRO)", 0x38BDF8, 2);
+    const char* pnames[8] = {
+        "BROWSER.EXE", "TERMINAL.EXE", "CALC.EXE", "SETTINGS.EXE",
+        "PAINT.EXE", "NOTE.EXE", "BRICK.EXE", "TASKMGR.EXE"
+    };
+    int row = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!win_opens[i]) continue;
+        int py = wy + 72 + row * 32;
+        draw_rect(wx + 16, py, 340, 26, 0x1E293B);
+        draw_text(wx + 24, py + 5, pnames[i], 0xF8FAFC, 2);
 
-void draw_taskmgr(int wx, int wy, int ww, int wh) {
-    cpu_tick++;
-    if (cpu_tick % 6 == 0) {
-        for (int i = 0; i < 39; i++) cpu_hist[i] = cpu_hist[i + 1];
-        cpu_hist[39] = 15 + ((cpu_tick * 7) % 45);
+        // END TASK（強制終了）ボタン
+        draw_rect(wx + 276, py + 2, 74, 22, 0xDC2626);
+        draw_text(wx + 288, py + 5, "KILL", 0xFFFFFF, 2);
+        if (clk && in_rect(mouse_x, mouse_y, wx + 276, py + 2, 74, 22)) {
+            win_opens[i] = 0;
+            if (*active_w == i) *active_w = -1;
+        }
+        row++;
     }
-
-    draw_rect(wx + 10, wy + 36, ww - 20, wh - 46, 0x050811);
-    draw_text(wx + 18, wy + 44, "CPU USAGE (X86 CORE)", 0x38BDF8, 2);
-
-    // 波形グラフ枠
-    int gx = wx + 18, gy = wy + 70, gw = 320, gh = 90;
-    draw_rect(gx, gy, gw, gh, 0x0F172A);
-    for (int i = 0; i < 40; i++) {
-        int bar_h = (cpu_hist[i] * gh) / 100;
-        draw_rect(gx + i * 8, gy + gh - bar_h, 6, bar_h, 0x34D399);
-    }
-
-    draw_text(wx + 18, wy + 174, "RAM: 14 MB / 128 MB", 0xE2E8F0, 2);
-    draw_text(wx + 18, wy + 202, "KERNEL: TZR-PRO 3.0", 0x94A3B8, 2);
-    draw_text(wx + 18, wy + 230, "NOTE: F2=SAVE F3=LOAD", 0xFBBF24, 2);
 }
 
 #endif
