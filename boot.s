@@ -34,3 +34,20 @@ _start:
     hlt
     jmp .hang
 .end:
+
+global load_idt
+load_idt:
+    mov eax, [esp + 4]
+    lidt [eax]
+    sti
+    ret
+
+global irq0_handler
+extern timer_tick
+irq0_handler:
+    pushad
+    call timer_tick
+    mov al, 0x20
+    out 0x20, al
+    popad
+    iret
